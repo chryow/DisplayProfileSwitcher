@@ -4,10 +4,17 @@ on:
   push:
     branches:
       - main
+    tags:
+      - 'v*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional tag to publish on GitHub Releases (e.g., v1.0.1)'
+        required: false
+        type: string
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-windows:
@@ -30,6 +37,7 @@ jobs:
         run: dotnet build DisplayProfileSwitcher.csproj -c Release -r win-x64 --no-restore -warnaserror
 
       - name: Publish self-contained single-file executable
+        id: publish_exe
         shell: pwsh
         run: |
           dotnet publish DisplayProfileSwitcher.csproj `
@@ -51,6 +59,9 @@ jobs:
           $hash = (Get-FileHash $item.FullName -Algorithm SHA256).Hash
           $sizeMb = [math]::Round($item.Length / 1MB, 2)
 
+          "sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "size_mb=$sizeMb" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
           "### Build Output" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
           "- **Executable:** ``DisplayProfileSwitcher.exe``" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
           "- **Size:** $sizeMb MB (self-contained, compressed single-file)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
@@ -62,3 +73,54 @@ jobs:
           name: DisplayProfileSwitcher-win-x64
           path: ./publish/DisplayProfileSwitcher.exe
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && format('{0}', inputs.release_tag) != '')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_FULL_NAME: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          EXE_SHA256: ${{ steps.publish_exe.outputs.sha256 }}
+          EXE_SIZE_MB: ${{ steps.publish_exe.outputs.size_mb }}
+        run: |
+          $tag = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) { $env:INPUT_TAG.Trim() } else { $env:REF_NAME }
+          $notesTemplate = @'
+          ## Display & Profile Switcher __TAG__
+
+          Portable, self-contained single-file Windows 11 (`win-x64`) system-tray utility built with **.NET 8 & WinForms** (pure Win32 P/Invoke, zero external dependencies, runs without Administrator privileges).
+
+          ### Highlights
+          - **Dynamic Hardware Discovery:** Live display & refresh rate querying (`user32.dll`), installed power plans (`powrprof.dll`), Windows 11 Dark/Light theme (`HKCU` + `WM_SETTINGCHANGE`), and DDC/CI monitor brightness (`dxva2.dll`).
+          - **Automatic Process Watcher:** Lightweight 1.5-second `PeriodicTimer` with multi-app priority resolution.
+          - **Safety Net & Crash Recovery:** Snapshots live baseline settings before switching, reverts cleanly on app exit or Windows shutdown, and persists `recovery.json` for crash recovery.
+          - **Editorial E-Ink UI:** Warm paper canvas (`#F7F5F0`), deep charcoal ink (`#1A1A1A`), 1px hairline borders (`#D8D4CC`), and live `profiles.json` reload.
+
+          ### Portable Installation
+          1. Download **`DisplayProfileSwitcher.exe`** below (__SIZE__ MB — self-contained, no `.NET` runtime installation required).
+          2. Place it in its own folder and launch it; `profiles.json` will be generated next to the `.exe`.
+
+          **SHA-256 (`DisplayProfileSwitcher.exe`):**
+          `__SHA256__`
+          '@
+
+          # Trim common indentation from YAML block scalar
+          $lines = $notesTemplate -split "`r?`n" | ForEach-Object { $_ -replace '^          ', '' }
+          $notes = ($lines -join "`n").Replace('__TAG__', $tag).Replace('__SIZE__', $env:EXE_SIZE_MB).Replace('__SHA256__', $env:EXE_SHA256)
+
+          $notesPath = "./publish/release-notes.md"
+          Set-Content -Path $notesPath -Value $notes -Encoding UTF8
+
+          gh release view $tag --repo $env:REPO_FULL_NAME *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag "./publish/DisplayProfileSwitcher.exe" --clobber --repo $env:REPO_FULL_NAME
+            gh release edit $tag --title "Display & Profile Switcher $tag" --notes-file $notesPath --repo $env:REPO_FULL_NAME
+          } else {
+            gh release create $tag "./publish/DisplayProfileSwitcher.exe" `
+              --title "Display & Profile Switcher $tag" `
+              --notes-file $notesPath `
+              --target $env:TARGET_SHA `
+              --repo $env:REPO_FULL_NAME
+          }
