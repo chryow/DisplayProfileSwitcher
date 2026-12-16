@@ -1,0 +1,64 @@
+name: Build & Publish DisplayProfileSwitcher
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build Windows x64 Single-File Executable
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore DisplayProfileSwitcher.csproj -r win-x64
+
+      - name: Build (Release, zero warnings)
+        run: dotnet build DisplayProfileSwitcher.csproj -c Release -r win-x64 --no-restore -warnaserror
+
+      - name: Publish self-contained single-file executable
+        shell: pwsh
+        run: |
+          dotnet publish DisplayProfileSwitcher.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -o ./publish
+
+          if (-not (Test-Path "./publish/DisplayProfileSwitcher.exe")) {
+            throw "Expected ./publish/DisplayProfileSwitcher.exe was not produced."
+          }
+
+          $item = Get-Item "./publish/DisplayProfileSwitcher.exe"
+          $hash = (Get-FileHash $item.FullName -Algorithm SHA256).Hash
+          $sizeMb = [math]::Round($item.Length / 1MB, 2)
+
+          "### Build Output" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- **Executable:** ``DisplayProfileSwitcher.exe``" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- **Size:** $sizeMb MB (self-contained, compressed single-file)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "- **SHA-256:** ``$hash``" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload DisplayProfileSwitcher.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DisplayProfileSwitcher-win-x64
+          path: ./publish/DisplayProfileSwitcher.exe
+          if-no-files-found: error

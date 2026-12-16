@@ -1,0 +1,10 @@
+bin/
+obj/
+publish/
+.vs/
+*.user
+*.suo
+recovery.json
+recovery.json.tmp
+profiles.json
+profiles.json.tmp
